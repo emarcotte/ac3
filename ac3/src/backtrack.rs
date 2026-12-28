@@ -1,6 +1,6 @@
 use crate::ac3::{ConstraintProvider, DomainType, IdentifierType, Trail};
 use crate::variable_provider::{VariableID, VariableProvider};
-use rand::rngs::SmallRng;
+use rand::Rng;
 use rand::seq::IndexedRandom;
 
 /// Tracking state for the search algorithm to undo itself.
@@ -33,26 +33,28 @@ where
 // TODO: Should this be "externalized"? Like is there any reason to run CSP outside?
 // TODO: Ideally we'd only store the diff in the state for pop/push, not a whole copy.
 #[must_use]
-pub fn reduce<K, D, CP>(
+pub fn reduce<K, D>(
     variables: &mut VariableProvider<D, K>,
-    arcs: &mut [(VariableID, VariableID)],
-    constraints: &CP,
-    rng: &mut SmallRng,
+    arcs: &[(VariableID, VariableID)],
+    constraints: &(impl ConstraintProvider<D, K> + ?Sized),
+    rng: &mut (impl Rng + ?Sized),
 ) -> Solution
 where
     K: IdentifierType,
     D: DomainType,
-    CP: ConstraintProvider<D, K>,
 {
     let mut backtrack: Vec<State<D>> = vec![];
     let mut trail = Trail::new();
+    let graph = crate::ac3::ArcGraph::new(arcs);
+
+    let mut pending_arcs: &[(VariableID, VariableID)] = arcs;
 
     loop {
-        // First, make domains consistent.
-        crate::ac3::ac3(variables, arcs, constraints, &mut trail);
+        // First, try to make domains consistent.
+        let consistent = graph.propagate(variables, pending_arcs, constraints, &mut trail);
 
         // Second, if any variable hit 0 values, backtrack immediately.
-        if !variables.is_consistent() {
+        if !consistent {
             loop {
                 let Some(mut prev) = backtrack.pop() else {
                     return Solution::NoSolution;
@@ -77,6 +79,8 @@ where
                         });
 
                         prev.trail_checkpoint = checkpoint;
+                        // Only check the arcs to the changed var.
+                        pending_arcs = graph.incoming_to(prev.variable_id);
                         backtrack.push(prev);
                         break;
                     }
@@ -106,6 +110,8 @@ where
                     }
                 });
 
+                // Only check neighbors of our guessed var
+                pending_arcs = graph.incoming_to(reducable.index);
                 backtrack.push(State {
                     variable_id: reducable.index,
                     trail_checkpoint: checkpoint,

@@ -12,15 +12,14 @@ pub trait IdentifierType: Eq + PartialEq + Hash + Ord + Copy + Clone + Display +
 pub type Trail<D> = Vec<(VariableID, D)>;
 
 /// Iterate `x`'s remaining domain values, and keep any that satisfy available constraints.
-fn retain<D, K, CP>(
+fn retain<D, K>(
     x: &Variable<D, K>,
     y: &Variable<D, K>,
-    constraints: &CP,
+    constraints: &(impl ConstraintProvider<D, K> + ?Sized),
     trail: &mut Trail<D>,
 ) -> bool
 where
     D: DomainType,
-    CP: ConstraintProvider<D, K>,
     K: IdentifierType,
 {
     let mut revised = false;
@@ -67,16 +66,15 @@ where
 
 /// Removes invalid domain values from a given variable `x`, by verifying
 /// constraints in relation to `y`.
-fn revise<K, D, CP>(
+fn revise<K, D>(
     variables: &VariableProvider<D, K>,
-    constraints: &CP,
+    constraints: &(impl ConstraintProvider<D, K> + ?Sized),
     x: VariableID,
     y: VariableID,
     trail: &mut Trail<D>,
 ) -> bool
 where
     D: DomainType,
-    CP: ConstraintProvider<D, K>,
     K: IdentifierType,
 {
     let mut revised = false;
@@ -103,24 +101,70 @@ where
 ///
 /// See [`test::validate_ac3`].
 /// ```
-pub fn ac3<K, D, CP>(
+pub fn ac3<K, D>(
     variables: &mut VariableProvider<D, K>,
     arcs: &[(VariableID, VariableID)],
-    constraints: &CP,
+    constraints: &(impl ConstraintProvider<D, K> + ?Sized),
     trail: &mut Trail<D>,
 ) where
     D: DomainType,
     K: IdentifierType,
-    CP: ConstraintProvider<D, K>,
 {
-    let mut queue = arcs.iter().copied().collect::<VecDeque<_>>();
+    ArcGraph::new(arcs).propagate(variables, arcs, constraints, trail);
+}
 
-    while let Some((x, y)) = queue.pop_front() {
-        let revised = revise(variables, constraints, x, y, trail);
+pub(crate) struct ArcGraph {
+    incoming: Vec<Vec<(VariableID, VariableID)>>,
+}
 
-        if revised {
-            queue.extend(arcs.iter().filter(|(_, b)| b.eq(&x)));
+impl ArcGraph {
+    pub(crate) fn new(arcs: &[(VariableID, VariableID)]) -> Self {
+        // Find the max VariableID index
+        let num_vars = arcs
+            .iter()
+            .flat_map(|(a, b)| [a.index, b.index])
+            .max()
+            .map_or(0, |m| m + 1);
+
+        // Group all incoming arcs `(neighbor, x)` by `x.0`
+        let mut incoming: Vec<Vec<(VariableID, VariableID)>> = vec![Vec::new(); num_vars];
+        for &(a, b) in arcs {
+            incoming[b.index].push((a, b));
         }
+
+        Self { incoming }
+    }
+
+    // false if the propagation is not consistent.
+    pub(crate) fn propagate<K, D>(
+        &self,
+        variables: &mut VariableProvider<D, K>,
+        initial_arcs: &[(VariableID, VariableID)],
+        constraints: &(impl ConstraintProvider<D, K> + ?Sized),
+        trail: &mut Trail<D>,
+    ) -> bool
+    where
+        D: DomainType,
+        K: IdentifierType,
+    {
+        let mut queue = initial_arcs.iter().copied().collect::<VecDeque<_>>();
+
+        while let Some((x, y)) = queue.pop_front() {
+            if revise(variables, constraints, x, y, trail) {
+                if let Some(x_var) = variables.get_var(x)
+                    && !x_var.is_consistent()
+                {
+                    return false;
+                }
+                queue.extend(self.incoming[x.index].iter().copied());
+            }
+        }
+
+        true
+    }
+
+    pub(crate) fn incoming_to(&self, var: VariableID) -> &[(VariableID, VariableID)] {
+        self.incoming.get(var.index).map_or(&[], Vec::as_slice)
     }
 }
 
