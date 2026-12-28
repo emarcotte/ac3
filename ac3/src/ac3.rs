@@ -9,8 +9,15 @@ use crate::variable_provider::{Variable, VariableID, VariableProvider};
 pub trait DomainType: Clone + PartialEq + Copy + Debug + Display {}
 pub trait IdentifierType: Eq + PartialEq + Hash + Ord + Copy + Clone + Display + Debug {}
 
+pub type Trail<D> = Vec<(VariableID, D)>;
+
 /// Iterate `x`'s remaining domain values, and keep any that satisfy available constraints.
-fn retain<D, K, CP>(x: &Variable<D, K>, y: &Variable<D, K>, constraints: &CP) -> bool
+fn retain<D, K, CP>(
+    x: &Variable<D, K>,
+    y: &Variable<D, K>,
+    constraints: &CP,
+    trail: &mut Trail<D>,
+) -> bool
 where
     D: DomainType,
     CP: ConstraintProvider<D, K>,
@@ -25,6 +32,7 @@ where
             .any(|y_value| constraints.check(x, x_value, y, y_value));
         if !satisfies {
             revised = true;
+            trail.push((x.index, *x_value));
         }
         satisfies
     });
@@ -64,6 +72,7 @@ fn revise<K, D, CP>(
     constraints: &CP,
     x: VariableID,
     y: VariableID,
+    trail: &mut Trail<D>,
 ) -> bool
 where
     D: DomainType,
@@ -74,7 +83,7 @@ where
 
     if let Some(x_var) = variables.get_var(x)
         && let Some(y_var) = variables.get_var(y)
-        && retain(x_var, y_var, constraints)
+        && retain(x_var, y_var, constraints, trail)
     {
         revised = true;
     }
@@ -98,6 +107,7 @@ pub fn ac3<K, D, CP>(
     variables: &mut VariableProvider<D, K>,
     arcs: &[(VariableID, VariableID)],
     constraints: &CP,
+    trail: &mut Trail<D>,
 ) where
     D: DomainType,
     K: IdentifierType,
@@ -106,7 +116,7 @@ pub fn ac3<K, D, CP>(
     let mut queue = arcs.iter().copied().collect::<VecDeque<_>>();
 
     while let Some((x, y)) = queue.pop_front() {
-        let revised = revise(variables, constraints, x, y);
+        let revised = revise(variables, constraints, x, y, trail);
 
         if revised {
             queue.extend(arcs.iter().filter(|(_, b)| b.eq(&x)));
@@ -128,8 +138,9 @@ mod test {
             ((a, b), new_constraint(|a, b| a == b && *a < 2)),
             ((b, a), new_constraint(|a, b| a == b && *b < 2)),
         ]);
+        let mut trail = Trail::new();
         let arcs = vec![(a, b), (b, a)];
-        ac3(&mut variables, &arcs, &constraints);
+        ac3(&mut variables, &arcs, &constraints, &mut trail);
         assert!(variables.get_var(a).unwrap().possible_values().eq(&vec!(1)));
         assert!(variables.get_var(b).unwrap().possible_values().eq(&vec!(1)));
     }
@@ -142,7 +153,8 @@ mod test {
 
         let constraints = HashMap::from([((a, b), new_constraint(|a, _| *a < 3))]);
 
-        assert!(revise(&variables, &constraints, a, b));
+        let mut trail = Trail::new();
+        assert!(revise(&variables, &constraints, a, b, &mut trail));
         assert!(
             variables
                 .get_var(a)
@@ -168,7 +180,8 @@ mod test {
 
         let constraints = HashMap::from([((a, b), new_constraint(|a, _| *a < 5))]);
 
-        assert!(!revise(&variables, &constraints, a, b));
+        let mut trail = Trail::new();
+        assert!(!revise(&variables, &constraints, a, b, &mut trail));
         assert!(
             variables
                 .get_var(a)
@@ -193,7 +206,8 @@ mod test {
         let a = variables.find_id('a').unwrap();
         let b = variables.find_id('b').unwrap();
 
-        assert!(!revise(&variables, &constraints, a, b));
+        let mut trail = Trail::new();
+        assert!(!revise(&variables, &constraints, a, b, &mut trail));
         assert!(
             variables
                 .get_var(a)
@@ -219,7 +233,8 @@ mod test {
 
         let constraints = HashMap::from([((a, b), new_constraint(|_, _| false))]);
 
-        assert!(revise(&variables, &constraints, a, b));
+        let mut trail = Trail::new();
+        assert!(revise(&variables, &constraints, a, b, &mut trail));
         assert!(
             !variables.get_var(a).unwrap().is_consistent(),
             "is consistent? {:#?}",
