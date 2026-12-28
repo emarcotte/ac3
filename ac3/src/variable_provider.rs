@@ -9,7 +9,9 @@ use std::{
 };
 
 #[derive(Clone, Copy, PartialEq, Hash, Eq, Debug)]
-pub struct VariableID(usize);
+pub struct VariableID {
+    pub(crate) index: usize,
+}
 
 /// A [`Variable`] is a node in the graph with a set of possible values. In a tile map it might be a
 /// single tile, for example.
@@ -32,7 +34,7 @@ where
         Self {
             domain: RefCell::new(values),
             identifier: id,
-            index: VariableID(index),
+            index: VariableID { index },
         }
     }
 
@@ -128,14 +130,14 @@ where
 
     /// Replaces the possible values for the given identifier.
     pub fn update_var(&mut self, id: VariableID, values: Vec<D>) {
-        if let Some(var) = self.identifiers.get_mut(id.0) {
+        if let Some(var) = self.identifiers.get_mut(id.index) {
             var.replace_possible_values(values);
         }
     }
 
     #[must_use]
     pub fn get_var(&self, index: VariableID) -> Option<&Variable<D, K>> {
-        self.identifiers.get(index.0)
+        self.identifiers.get(index.index)
     }
 
     #[must_use]
@@ -162,7 +164,8 @@ where
             .map(|(_, min)| min.index)
     }
 
-    pub(crate) fn is_consistent(&self) -> bool {
-        self.identifiers.iter().all(Variable::is_consistent)
-    }
+    // TODO: No longer needed since i can bail early on a single var... but maybe useful API?
+    // pub(crate) fn is_consistent(&self) -> bool {
+    //     self.identifiers.iter().all(Variable::is_consistent)
+    // }
 }

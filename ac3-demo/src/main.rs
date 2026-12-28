@@ -611,9 +611,9 @@ fn main() {
         ],
     );
     //
-    let mut arcs = build_arcs(&variables, x_lim, y_lim);
+    let arcs = build_arcs(&variables, x_lim, y_lim);
 
-    let happy = backtrack::reduce(&mut variables, &mut arcs, &tiles, &mut rng);
+    let happy = backtrack::reduce(&mut variables, &arcs, &tiles, &mut rng);
     match happy {
         backtrack::Solution::Consistent => {
             print_domains(&variables, y_lim, x_lim);

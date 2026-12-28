@@ -1,13 +1,13 @@
-use crate::ac3::{ConstraintProvider, DomainType, IdentifierType};
+use crate::ac3::{ConstraintProvider, DomainType, IdentifierType, Trail};
 use crate::variable_provider::{VariableID, VariableProvider};
-use rand::rngs::SmallRng;
+use rand::Rng;
 use rand::seq::IndexedRandom;
 
 /// Tracking state for the search algorithm to undo itself.
 #[derive(Debug)]
-struct State<D, K> {
+struct State<D> {
     variable_id: VariableID,
-    variables: VariableProvider<D, K>,
+    trail_checkpoint: usize,
     untested: Vec<D>,
 }
 
@@ -17,78 +17,109 @@ pub enum Solution {
     NoSolution,
 }
 
+fn restore_trail<D, K>(variables: &VariableProvider<D, K>, trail: &mut Trail<D>, checkpoint: usize)
+where
+    D: DomainType,
+    K: IdentifierType,
+{
+    while trail.len() > checkpoint {
+        let (var_id, val) = trail.pop().unwrap();
+        if let Some(var) = variables.get_var(var_id) {
+            var.possible_values_mut().push(val);
+        }
+    }
+}
+
 // TODO: Should this be "externalized"? Like is there any reason to run CSP outside?
 // TODO: Ideally we'd only store the diff in the state for pop/push, not a whole copy.
 #[must_use]
-pub fn reduce<K, D, CP>(
+pub fn reduce<K, D>(
     variables: &mut VariableProvider<D, K>,
-    arcs: &mut [(VariableID, VariableID)],
-    constraints: &CP,
-    rng: &mut SmallRng,
+    arcs: &[(VariableID, VariableID)],
+    constraints: &(impl ConstraintProvider<D, K> + ?Sized),
+    rng: &mut (impl Rng + ?Sized),
 ) -> Solution
 where
     K: IdentifierType,
     D: DomainType,
-    CP: ConstraintProvider<D, K>,
 {
-    let mut backtrack: Vec<State<D, K>> = vec![];
+    let mut backtrack: Vec<State<D>> = vec![];
+    let mut trail = Trail::new();
+    let graph = crate::ac3::ArcGraph::new(arcs);
+
+    let mut pending_arcs: &[(VariableID, VariableID)] = arcs;
 
     loop {
-        // First, make domains consistent.
-        crate::ac3::ac3(variables, arcs, constraints);
+        // First, try to make domains consistent.
+        let consistent = graph.propagate(variables, pending_arcs, constraints, &mut trail);
 
-        // Second, search for the most constrained unsolved variable and try to choose a value for it.
-        if let Some(v) = variables.next_reducable_variable() {
-            let variables_clone = variables.clone();
-            if let Some(reducable) = variables.get_var(v) {
-                // Use a random index for selecting the answer, and store the selection.
-                if let Some(selected) = reducable.choose(rng) {
-                    let untested = reducable
-                        .possible_values()
-                        .iter()
-                        .filter(|dv| selected != **dv)
-                        .copied()
-                        .collect();
-                    backtrack.push(State {
-                        variable_id: reducable.index,
-                        variables: variables_clone,
-                        untested,
-                    });
-                    reducable.retain(|dv| *dv == selected);
-                } else {
-                    println!("This should never happen");
+        // Second, if any variable hit 0 values, backtrack immediately.
+        if !consistent {
+            loop {
+                let Some(mut prev) = backtrack.pop() else {
+                    return Solution::NoSolution;
+                };
+
+                // Restore saved state.
+                restore_trail(variables, &mut trail, prev.trail_checkpoint);
+
+                // Choose from the untested values, if there are any.
+                if let Some(selected) = prev.untested.choose(rng).copied() {
+                    prev.untested.retain(|dv| *dv != selected);
+                    let checkpoint = trail.len();
+
+                    if let Some(v) = variables.get_var(prev.variable_id) {
+                        v.retain(|dv| {
+                            if *dv == selected {
+                                true
+                            } else {
+                                trail.push((prev.variable_id, *dv));
+                                false
+                            }
+                        });
+
+                        prev.trail_checkpoint = checkpoint;
+                        // Only check the arcs to the changed var.
+                        pending_arcs = graph.incoming_to(prev.variable_id);
+                        backtrack.push(prev);
+                        break;
+                    }
                 }
-            } else {
-                println!("This should not happen?");
+                // If `prev.untested` was empty, the inner loop keeps popping up the stack!
             }
         }
-        // Alternatively, if there are no viable selections to be made
-        else if !variables.is_consistent() {
-            let len = backtrack.len();
-            let Some(mut prev) = backtrack.pop() else {
-                return Solution::NoSolution;
-            };
+        // Third, search for the most constrained unsolved variable and try to choose a value for it.
+        else if let Some(v) = variables.next_reducable_variable() {
+            if let Some(reducable) = variables.get_var(v)
+                && let Some(selected) = reducable.choose(rng)
+            {
+                let untested = reducable
+                    .possible_values()
+                    .iter()
+                    .filter(|dv| selected != **dv)
+                    .copied()
+                    .collect();
 
-            // Choose from the untested values, if there are any.
-            if let Some(selected) = prev.untested.choose(rng).copied() {
-                prev.untested.retain(|dv| *dv != selected);
-                if let Some(v) = variables.get_var(prev.variable_id) {
-                    v.replace_possible_values(vec![selected]);
-                }
-                backtrack.push(prev);
-            }
-            // If there are no untested values, go back to the top of the backtrack and reset the domain.
-            else if len > 1 {
-                // TODO: setup top level as unfiltered so this is easier to steal prev
-                // values without cloning whole solution space?
-                variables.clone_from(&prev.variables);
-            }
-            // If we're popping the top of the backtrack stack, we're done. Cooked.
-            else {
-                return Solution::NoSolution;
+                let checkpoint = trail.len();
+                reducable.retain(|dv| {
+                    if *dv == selected {
+                        true
+                    } else {
+                        trail.push((reducable.index, *dv));
+                        false
+                    }
+                });
+
+                // Only check neighbors of our guessed var
+                pending_arcs = graph.incoming_to(reducable.index);
+                backtrack.push(State {
+                    variable_id: reducable.index,
+                    trail_checkpoint: checkpoint,
+                    untested,
+                });
             }
         }
-        // Finally, if we've exhausted all reducable variables, and everything is consistent, we must have found a solution.
+        // Finally, if everything is consistent and no variables have >1 value, we found a solution.
         else {
             return Solution::Consistent;
         }
