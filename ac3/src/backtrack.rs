@@ -17,21 +17,23 @@ pub enum Solution {
     NoSolution,
 }
 
-fn restore_trail<D, K>(variables: &VariableProvider<D, K>, trail: &mut Trail<D>, checkpoint: usize)
-where
+fn restore_trail<D, K>(
+    variables: &mut VariableProvider<D, K>,
+    trail: &mut Trail<D>,
+    checkpoint: usize,
+) where
     D: DomainType,
     K: IdentifierType,
 {
     while trail.len() > checkpoint {
-        let (var_id, val) = trail.pop().unwrap();
-        if let Some(var) = variables.get_var(var_id) {
+        if let Some((var_id, val)) = trail.pop()
+            && let Some(var) = variables.get_var_mut(var_id)
+        {
             var.possible_values_mut().push(val);
         }
     }
 }
 
-// TODO: Should this be "externalized"? Like is there any reason to run CSP outside?
-// TODO: Ideally we'd only store the diff in the state for pop/push, not a whole copy.
 #[must_use]
 pub fn reduce<K, D>(
     variables: &mut VariableProvider<D, K>,
@@ -68,7 +70,7 @@ where
                     prev.untested.retain(|dv| *dv != selected);
                     let checkpoint = trail.len();
 
-                    if let Some(v) = variables.get_var(prev.variable_id) {
+                    if let Some(v) = variables.get_var_mut(prev.variable_id) {
                         v.retain(|dv| {
                             if *dv == selected {
                                 true
@@ -90,7 +92,7 @@ where
         }
         // Third, search for the most constrained unsolved variable and try to choose a value for it.
         else if let Some(v) = variables.next_reducable_variable() {
-            if let Some(reducable) = variables.get_var(v)
+            if let Some(reducable) = variables.get_var_mut(v)
                 && let Some(selected) = reducable.choose(rng)
             {
                 let untested = reducable
@@ -101,11 +103,12 @@ where
                     .collect();
 
                 let checkpoint = trail.len();
+                let var_index = reducable.index;
                 reducable.retain(|dv| {
                     if *dv == selected {
                         true
                     } else {
-                        trail.push((reducable.index, *dv));
+                        trail.push((var_index, *dv));
                         false
                     }
                 });
@@ -132,7 +135,7 @@ mod test {
     use rand_seeder::Seeder;
 
     use crate::{
-        ac3::ConstraintProvider,
+        ac3::{ConstraintProvider, Trail},
         backtrack::Solution,
         variable_provider::{Variable, VariableID, VariableProvider},
     };
@@ -208,13 +211,13 @@ mod test {
     fn backtrack_1() {
         let mut rng = simple_rng("hello ");
         let TestCase {
-            mut arcs,
+            arcs,
             mut variables,
         } = build_test_case();
 
         assert_eq!(
             Solution::Consistent,
-            reduce(&mut variables, &mut arcs, &StaticConstraints {}, &mut rng,)
+            reduce(&mut variables, &arcs, &StaticConstraints {}, &mut rng,)
         );
         println!(
             "{}, {}",
@@ -254,4 +257,25 @@ mod test {
         );
     }
     */
+
+    #[test]
+    fn restore_trail() {
+        let TestCase {
+            mut variables,
+            arcs: _,
+        } = build_test_case();
+
+        let v0 = variables.find_var(0).unwrap().index;
+        variables
+            .get_var_mut(v0)
+            .unwrap()
+            .replace_possible_values(vec!['b']);
+
+        let mut trail = Trail::from(&[(v0, 'a'), (v0, 'c')]);
+        let checkpoint = 1;
+
+        super::restore_trail(&mut variables, &mut trail, checkpoint);
+        let got = variables.get_var(v0).unwrap();
+        assert_eq!(got.possible_values(), vec!('b', 'c'));
+    }
 }

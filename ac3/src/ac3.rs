@@ -13,7 +13,7 @@ pub type Trail<D> = Vec<(VariableID, D)>;
 
 /// Iterate `x`'s remaining domain values, and keep any that satisfy available constraints.
 fn retain<D, K>(
-    x: &Variable<D, K>,
+    x: &mut Variable<D, K>,
     y: &Variable<D, K>,
     constraints: &(impl ConstraintProvider<D, K> + ?Sized),
     trail: &mut Trail<D>,
@@ -24,14 +24,14 @@ where
 {
     let mut revised = false;
 
-    x.retain(|x_value| {
+    x.retain_checked(|x_ref, x_value| {
         let satisfies = y
             .possible_values()
             .iter()
-            .any(|y_value| constraints.check(x, x_value, y, y_value));
+            .any(|y_value| constraints.check(x_ref, x_value, y, y_value));
         if !satisfies {
             revised = true;
-            trail.push((x.index, *x_value));
+            trail.push((x_ref.index, *x_value));
         }
         satisfies
     });
@@ -67,7 +67,7 @@ where
 /// Removes invalid domain values from a given variable `x`, by verifying
 /// constraints in relation to `y`.
 fn revise<K, D>(
-    variables: &VariableProvider<D, K>,
+    variables: &mut VariableProvider<D, K>,
     constraints: &(impl ConstraintProvider<D, K> + ?Sized),
     x: VariableID,
     y: VariableID,
@@ -79,8 +79,7 @@ where
 {
     let mut revised = false;
 
-    if let Some(x_var) = variables.get_var(x)
-        && let Some(y_var) = variables.get_var(y)
+    if let Some((x_var, y_var)) = variables.get_pair_mut(x, y)
         && retain(x_var, y_var, constraints, trail)
     {
         revised = true;
@@ -191,14 +190,14 @@ mod test {
 
     #[test]
     fn revise_shrinks_domain_based_on_constraints() {
-        let variables = VariableProvider::from([('a', vec![1, 2, 3]), ('b', vec![2, 3])]);
+        let mut variables = VariableProvider::from([('a', vec![1, 2, 3]), ('b', vec![2, 3])]);
         let a = variables.find_id('a').unwrap();
         let b = variables.find_id('b').unwrap();
 
         let constraints = HashMap::from([((a, b), new_constraint(|a, _| *a < 3))]);
 
         let mut trail = Trail::new();
-        assert!(revise(&variables, &constraints, a, b, &mut trail));
+        assert!(revise(&mut variables, &constraints, a, b, &mut trail));
         assert!(
             variables
                 .get_var(a)
@@ -217,7 +216,7 @@ mod test {
 
     #[test]
     fn revise_leaves_domain_unmodified_if_all_constraints_valid() {
-        let variables = VariableProvider::from([('a', vec![1, 2, 3]), ('b', vec![2, 3])]);
+        let mut variables = VariableProvider::from([('a', vec![1, 2, 3]), ('b', vec![2, 3])]);
 
         let a = variables.find_id('a').unwrap();
         let b = variables.find_id('b').unwrap();
@@ -225,7 +224,7 @@ mod test {
         let constraints = HashMap::from([((a, b), new_constraint(|a, _| *a < 5))]);
 
         let mut trail = Trail::new();
-        assert!(!revise(&variables, &constraints, a, b, &mut trail));
+        assert!(!revise(&mut variables, &constraints, a, b, &mut trail));
         assert!(
             variables
                 .get_var(a)
@@ -244,14 +243,14 @@ mod test {
 
     #[test]
     fn revise_does_not_change_domain_without_constraints() {
-        let variables = VariableProvider::from([('a', vec![1, 2, 3]), ('b', vec![2, 3])]);
+        let mut variables = VariableProvider::from([('a', vec![1, 2, 3]), ('b', vec![2, 3])]);
         let constraints = HashMap::new();
 
         let a = variables.find_id('a').unwrap();
         let b = variables.find_id('b').unwrap();
 
         let mut trail = Trail::new();
-        assert!(!revise(&variables, &constraints, a, b, &mut trail));
+        assert!(!revise(&mut variables, &constraints, a, b, &mut trail));
         assert!(
             variables
                 .get_var(a)
@@ -270,7 +269,7 @@ mod test {
 
     #[test]
     fn revise_can_empty_domain_values() {
-        let variables = VariableProvider::from([('a', vec![1, 2, 3]), ('b', vec![2, 3])]);
+        let mut variables = VariableProvider::from([('a', vec![1, 2, 3]), ('b', vec![2, 3])]);
 
         let a = variables.find_id('a').unwrap();
         let b = variables.find_id('b').unwrap();
@@ -278,7 +277,7 @@ mod test {
         let constraints = HashMap::from([((a, b), new_constraint(|_, _| false))]);
 
         let mut trail = Trail::new();
-        assert!(revise(&variables, &constraints, a, b, &mut trail));
+        assert!(revise(&mut variables, &constraints, a, b, &mut trail));
         assert!(
             !variables.get_var(a).unwrap().is_consistent(),
             "is consistent? {:#?}",
