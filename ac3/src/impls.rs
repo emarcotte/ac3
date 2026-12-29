@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 use std::hash::BuildHasher;
 
-use crate::ac3::{Constraint, ConstraintProvider, DomainType, IdentifierType};
-use crate::variable_provider::{Variable, VariableID};
+use crate::ac3::{Arc, Constraint, ConstraintProvider, DomainType, IdentifierType};
+use crate::variable_provider::Variable;
 
 impl DomainType for char {}
 impl DomainType for u8 {}
@@ -28,7 +28,7 @@ impl IdentifierType for usize {}
 
 // TODO: A constraint database could probably avoid the hash structure by scanning relationships
 // more efficient... maybe tied directly to arc list?
-impl<K, D, S1> ConstraintProvider<D, K> for HashMap<(VariableID, VariableID), Constraint<D>, S1>
+impl<K, D, S1> ConstraintProvider<D, K> for HashMap<Arc, Constraint<D>, S1>
 where
     S1: BuildHasher,
     D: DomainType,

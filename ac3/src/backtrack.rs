@@ -1,4 +1,4 @@
-use crate::ac3::{ConstraintProvider, DomainType, IdentifierType, Trail};
+use crate::ac3::{Arc, ConstraintProvider, DomainType, IdentifierType, Trail};
 use crate::variable_provider::{VariableID, VariableProvider};
 use rand::Rng;
 use rand::seq::IndexedRandom;
@@ -37,7 +37,7 @@ fn restore_trail<D, K>(
 #[must_use]
 pub fn reduce<K, D>(
     variables: &mut VariableProvider<D, K>,
-    arcs: &[(VariableID, VariableID)],
+    arcs: &[Arc],
     constraints: &(impl ConstraintProvider<D, K> + ?Sized),
     rng: &mut (impl Rng + ?Sized),
 ) -> Solution
@@ -47,13 +47,13 @@ where
 {
     let mut backtrack: Vec<State<D>> = vec![];
     let mut trail = Trail::new();
-    let graph = crate::ac3::ArcGraph::new(arcs);
+    let mut graph = crate::ac3::ArcGraph::new(arcs);
 
-    let mut pending_arcs: &[(VariableID, VariableID)] = arcs;
+    let mut source = Option::<VariableID>::None;
 
     loop {
         // First, try to make domains consistent.
-        let consistent = graph.propagate(variables, pending_arcs, constraints, &mut trail);
+        let consistent = graph.propagate(variables, source, constraints, &mut trail);
 
         // Second, if any variable hit 0 values, backtrack immediately.
         if !consistent {
@@ -82,7 +82,7 @@ where
 
                         prev.trail_checkpoint = checkpoint;
                         // Only check the arcs to the changed var.
-                        pending_arcs = graph.incoming_to(prev.variable_id);
+                        source.replace(prev.variable_id);
                         backtrack.push(prev);
                         break;
                     }
@@ -114,7 +114,7 @@ where
                 });
 
                 // Only check neighbors of our guessed var
-                pending_arcs = graph.incoming_to(reducable.index);
+                source.replace(reducable.index);
                 backtrack.push(State {
                     variable_id: reducable.index,
                     trail_checkpoint: checkpoint,
@@ -135,9 +135,9 @@ mod test {
     use rand_seeder::Seeder;
 
     use crate::{
-        ac3::{ConstraintProvider, Trail},
+        ac3::{Arc, ConstraintProvider, Trail},
         backtrack::Solution,
-        variable_provider::{Variable, VariableID, VariableProvider},
+        variable_provider::{Variable, VariableProvider},
     };
 
     use super::reduce;
@@ -147,7 +147,7 @@ mod test {
     }
 
     struct TestCase {
-        arcs: Vec<(VariableID, VariableID)>,
+        arcs: Vec<Arc>,
         variables: VariableProvider<char, i32>,
     }
 
