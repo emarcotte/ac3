@@ -2,11 +2,7 @@ use rand::Rng;
 
 use crate::ac3::{DomainType, IdentifierType};
 use rand::seq::IndexedRandom;
-use std::{
-    cell::{Ref, RefCell, RefMut},
-    collections::HashMap,
-    hash::Hash,
-};
+use std::{collections::HashMap, hash::Hash};
 
 #[derive(Clone, Copy, PartialEq, Hash, Eq, Debug)]
 pub struct VariableID {
@@ -18,7 +14,7 @@ pub struct VariableID {
 #[derive(Clone, Debug)]
 pub struct Variable<D, K> {
     /// The possible values available to this variable.
-    domain: RefCell<Vec<D>>,
+    domain: Vec<D>,
     /// How external users refer to this variable.
     pub identifier: K,
     /// Internal tracker for the variable.
@@ -32,7 +28,7 @@ where
     /// Construct A variable from a set of possible values.
     fn new(id: K, index: usize, values: Vec<D>) -> Self {
         Self {
-            domain: RefCell::new(values),
+            domain: values,
             identifier: id,
             index: VariableID { index },
         }
@@ -40,22 +36,22 @@ where
 
     // Check if the variable has any possible valid value remaining.
     pub fn is_consistent(&self) -> bool {
-        return !self.possible_values().is_empty();
+        !self.possible_values().is_empty()
     }
 
-    pub fn possible_values(&self) -> Ref<'_, Vec<D>> {
-        self.domain.borrow()
+    pub fn possible_values(&self) -> &[D] {
+        &self.domain
     }
 
-    pub fn possible_values_mut(&self) -> RefMut<'_, Vec<D>> {
-        self.domain.borrow_mut()
+    pub fn possible_values_mut(&mut self) -> &mut Vec<D> {
+        &mut self.domain
     }
 
-    pub fn retain<F>(&self, f: F)
+    pub fn retain<F>(&mut self, f: F)
     where
         F: FnMut(&D) -> bool,
     {
-        self.domain.borrow_mut().retain(f);
+        self.domain.retain(f);
     }
 
     /// Select a random possible value.
@@ -66,8 +62,17 @@ where
         self.possible_values().choose(rng).copied()
     }
 
-    pub fn replace_possible_values(&self, values: Vec<D>) {
-        self.domain.replace(values);
+    pub fn replace_possible_values(&mut self, values: Vec<D>) {
+        self.domain = values;
+    }
+
+    pub fn retain_checked<F>(&mut self, mut f: F)
+    where
+        F: FnMut(&Self, &D) -> bool,
+    {
+        let mut values = std::mem::take(&mut self.domain);
+        values.retain(|val| f(self, val));
+        self.domain = values;
     }
 }
 
@@ -104,6 +109,7 @@ where
         }
     }
 }
+pub(crate) type VariablePairMut<'a, D, K> = (&'a mut Variable<D, K>, &'a Variable<D, K>);
 
 impl<D, K> VariableProvider<D, K>
 where
@@ -168,4 +174,84 @@ where
     // pub(crate) fn is_consistent(&self) -> bool {
     //     self.identifiers.iter().all(Variable::is_consistent)
     // }
+
+    #[must_use]
+    pub fn get_var_mut(&mut self, index: VariableID) -> Option<&mut Variable<D, K>> {
+        self.identifiers.get_mut(index.index)
+    }
+
+    // Bit of trickiness to get a mutable ref and a non mutable ref out of the identifiers list at the same time by slicing the var list and gr.
+    #[must_use]
+    pub(crate) fn get_pair_mut(
+        &mut self,
+        a: VariableID,
+        b: VariableID,
+    ) -> Option<VariablePairMut<'_, D, K>> {
+        if a.index == b.index
+            || a.index >= self.identifiers.len()
+            || b.index >= self.identifiers.len()
+        {
+            return None;
+        }
+        if a.index < b.index {
+            let (left, right) = self.identifiers.split_at_mut(b.index);
+            Some((&mut left[a.index], &right[0]))
+        } else {
+            let (left, right) = self.identifiers.split_at_mut(a.index);
+            Some((&mut right[0], &left[b.index]))
+        }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use crate::variable_provider::{VariableID, VariableProvider};
+
+    #[test]
+    fn get_pair_mut() {
+        struct Test {
+            name: String,
+            vars: (VariableID, VariableID),
+            expected: Option<(VariableID, VariableID)>,
+        }
+
+        for case in &[
+            Test {
+                name: String::from("Same ID yields none"),
+                vars: (VariableID { index: 0 }, VariableID { index: 0 }),
+                expected: None,
+            },
+            Test {
+                name: String::from("Invalid `a` ID yields none"),
+                vars: (VariableID { index: 2 }, VariableID { index: 0 }),
+                expected: None,
+            },
+            Test {
+                name: String::from("Invalid `b` ID yields none"),
+                vars: (VariableID { index: 0 }, VariableID { index: 2 }),
+                expected: None,
+            },
+            Test {
+                name: String::from("Gets in order vars"),
+                vars: (VariableID { index: 0 }, VariableID { index: 1 }),
+                expected: Some((VariableID { index: 0 }, VariableID { index: 1 })),
+            },
+            Test {
+                name: String::from("Gets out of order vars"),
+                vars: (VariableID { index: 0 }, VariableID { index: 1 }),
+                expected: Some((VariableID { index: 0 }, VariableID { index: 1 })),
+            },
+        ] {
+            let mut vp = VariableProvider::<i32, i32>::default();
+            vp.add_var(1, vec![1, 2, 3]).unwrap();
+            vp.add_var(2, vec![3, 4, 5]).unwrap();
+
+            let got = vp
+                .get_pair_mut(case.vars.0, case.vars.1)
+                // Copy into non ref values for comparing.
+                .map(|(a, b)| (a.index, b.index));
+
+            assert_eq!(case.expected, got, "{}", case.name);
+        }
+    }
 }
