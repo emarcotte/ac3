@@ -1,5 +1,5 @@
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     fmt::{Debug, Display},
     hash::Hash,
 };
@@ -98,26 +98,32 @@ where
 ///
 /// # Example
 ///
-/// See [`test::validate_ac3`].
-/// ```
+/// See `test::validate_ac3`.
 pub fn ac3<K, D>(
     variables: &mut VariableProvider<D, K>,
-    arcs: &[(VariableID, VariableID)],
+    arcs: &[Arc],
     constraints: &(impl ConstraintProvider<D, K> + ?Sized),
     trail: &mut Trail<D>,
 ) where
     D: DomainType,
     K: IdentifierType,
 {
-    ArcGraph::new(arcs).propagate(variables, arcs, constraints, trail);
+    ArcGraph::new(arcs).propagate(variables, None, constraints, trail);
 }
 
+pub type Arc = (VariableID, VariableID);
+
+#[derive(Clone, Copy, PartialEq, Hash, Eq, Debug)]
+pub(crate) struct ArcID(usize);
+
 pub(crate) struct ArcGraph {
-    incoming: Vec<Vec<(VariableID, VariableID)>>,
+    incoming: Vec<Vec<ArcID>>,
+    all_arcs: Vec<Arc>,
+    queued_arcs: Vec<bool>,
 }
 
 impl ArcGraph {
-    pub(crate) fn new(arcs: &[(VariableID, VariableID)]) -> Self {
+    pub(crate) fn new(arcs: &[Arc]) -> Self {
         // Find the max VariableID index
         let num_vars = arcs
             .iter()
@@ -125,20 +131,49 @@ impl ArcGraph {
             .max()
             .map_or(0, |m| m + 1);
 
+        let mut seen_arcs = HashMap::new();
+        let mut all_arcs = Vec::new();
+
         // Group all incoming arcs `(neighbor, x)` by `x.0`
-        let mut incoming: Vec<Vec<(VariableID, VariableID)>> = vec![Vec::new(); num_vars];
-        for &(a, b) in arcs {
-            incoming[b.index].push((a, b));
+        let mut incoming = vec![Vec::new(); num_vars];
+        for arc in arcs {
+            let idx = ArcID(seen_arcs.len());
+            if seen_arcs.insert(*arc, idx).is_none() {
+                incoming[arc.1.index].push(idx);
+                all_arcs.push(*arc);
+            }
         }
 
-        Self { incoming }
+        let queued_arcs = vec![false; seen_arcs.len()];
+
+        Self {
+            incoming,
+            all_arcs,
+            queued_arcs,
+        }
+    }
+    fn get(&self, id: ArcID) -> Option<Arc> {
+        self.all_arcs.get(id.0).copied()
+    }
+
+    fn is_queued(&self, id: ArcID) -> bool {
+        self.queued_arcs.get(id.0).copied().unwrap_or(false)
+    }
+
+    fn set_queued(&mut self, id: ArcID, queued: bool) -> bool {
+        if let Some(entry) = self.queued_arcs.get_mut(id.0) {
+            *entry = queued;
+            true
+        } else {
+            false
+        }
     }
 
     // false if the propagation is not consistent.
     pub(crate) fn propagate<K, D>(
-        &self,
+        &mut self,
         variables: &mut VariableProvider<D, K>,
-        initial_arcs: &[(VariableID, VariableID)],
+        arc_source: Option<VariableID>, // None = ALL
         constraints: &(impl ConstraintProvider<D, K> + ?Sized),
         trail: &mut Trail<D>,
     ) -> bool
@@ -146,24 +181,44 @@ impl ArcGraph {
         D: DomainType,
         K: IdentifierType,
     {
+        self.queued_arcs.fill(false);
+
+        let initial_arcs: Vec<ArcID> = match arc_source {
+            None => (0..=self.all_arcs.len()).map(ArcID).collect::<Vec<ArcID>>(),
+            Some(var) => self.incoming_to(var),
+        };
+
+        for arc_id in &initial_arcs {
+            self.set_queued(*arc_id, true);
+        }
+
         let mut queue = initial_arcs.iter().copied().collect::<VecDeque<_>>();
 
-        while let Some((x, y)) = queue.pop_front() {
-            if revise(variables, constraints, x, y, trail) {
-                if let Some(x_var) = variables.get_var(x)
-                    && !x_var.is_consistent()
-                {
-                    return false;
+        while let Some(arc_id) = queue.pop_front() {
+            if let Some(arc) = self.get(arc_id) {
+                self.set_queued(arc_id, false);
+
+                if revise(variables, constraints, arc.0, arc.1, trail) {
+                    if let Some(x_var) = variables.get_var(arc.0)
+                        && !x_var.is_consistent()
+                    {
+                        return false;
+                    }
+                    if !self.is_queued(arc_id) {
+                        self.set_queued(arc_id, true);
+                        queue.extend(self.incoming[arc.0.index].iter().copied());
+                    }
                 }
-                queue.extend(self.incoming[x.index].iter().copied());
             }
         }
 
         true
     }
 
-    pub(crate) fn incoming_to(&self, var: VariableID) -> &[(VariableID, VariableID)] {
-        self.incoming.get(var.index).map_or(&[], Vec::as_slice)
+    pub(crate) fn incoming_to(&self, var: VariableID) -> Vec<ArcID> {
+        self.incoming
+            .get(var.index)
+            .map_or_else(Vec::new, std::clone::Clone::clone)
     }
 }
 

@@ -1,9 +1,9 @@
 use std::fmt::Display;
 
 use ac3::{
-    ac3::{ConstraintProvider, DomainType, IdentifierType},
+    ac3::{Arc, ConstraintProvider, DomainType, IdentifierType},
     backtrack,
-    variable_provider::{Variable, VariableID, VariableProvider},
+    variable_provider::{Variable, VariableProvider},
 };
 use rand::prelude::SmallRng;
 use rand_seeder::Seeder;
@@ -163,7 +163,7 @@ fn build_arcs(
     variables: &VariableProvider<Tile, Coordinate>,
     x_lim: usize,
     y_lim: usize,
-) -> Vec<(VariableID, VariableID)> {
+) -> Vec<Arc> {
     let mut arcs = vec![];
     for x in 0..x_lim {
         for y in 0..y_lim {
