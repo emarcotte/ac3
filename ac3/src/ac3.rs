@@ -6,8 +6,8 @@ use std::{
 
 use crate::variable_provider::{Variable, VariableID, VariableProvider};
 
-pub trait DomainType: Clone + PartialEq + Copy + Debug + Display {}
-pub trait IdentifierType: Eq + PartialEq + Hash + Ord + Copy + Clone + Display + Debug {}
+pub trait DomainType: Eq + Copy + Debug {}
+pub trait IdentifierType: Eq + Hash + Ord + Copy + Display + Debug {}
 
 pub type Trail<D> = Vec<(VariableID, D)>;
 
