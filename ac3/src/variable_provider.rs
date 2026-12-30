@@ -238,8 +238,8 @@ mod test {
             },
             Test {
                 name: String::from("Gets out of order vars"),
-                vars: (VariableID { index: 0 }, VariableID { index: 1 }),
-                expected: Some((VariableID { index: 0 }, VariableID { index: 1 })),
+                vars: (VariableID { index: 1 }, VariableID { index: 0 }),
+                expected: Some((VariableID { index: 1 }, VariableID { index: 0 })),
             },
         ] {
             let mut vp = VariableProvider::<i32, i32>::default();
