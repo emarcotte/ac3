@@ -1,7 +1,7 @@
 use std::fmt::Display;
 
 use ac3::{
-    ac3::{Arc, ConstraintProvider, DomainType, IdentifierType},
+    ac3::{Arc, ConstraintProvider},
     backtrack,
     variable_provider::{Variable, VariableProvider},
 };
@@ -30,7 +30,7 @@ impl Direction {
 
 /// Define a position on the 2d map.
 /// Assume that **Down the screen** is lower Y -- The bottom of the screen y = 0.
-#[derive(Debug, Eq, PartialEq, Copy, Clone, Hash)]
+#[derive(Debug, Eq, PartialEq, Copy, Clone, Hash, Ord, PartialOrd)]
 pub struct Coordinate {
     pub x: usize,
     pub y: usize,
@@ -39,18 +39,6 @@ pub struct Coordinate {
 impl Display for Coordinate {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "({}, {})", self.x, self.y)
-    }
-}
-
-impl Ord for Coordinate {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.x.cmp(&other.x).then(self.y.cmp(&other.y))
-    }
-}
-
-impl PartialOrd for Coordinate {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
     }
 }
 
@@ -84,7 +72,7 @@ impl Coordinate {
     }
 }
 
-#[derive(Copy, Clone, PartialEq, Debug)]
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
 pub(crate) enum Tile {
     Inside,
     Outside,
@@ -101,9 +89,6 @@ impl Display for Tile {
         write!(f, "{}", self.ch())
     }
 }
-
-impl DomainType for Tile {}
-impl IdentifierType for Coordinate {}
 
 // Tiles:
 // ░

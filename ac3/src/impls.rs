@@ -1,30 +1,14 @@
-use std::collections::HashMap;
-use std::hash::BuildHasher;
+use std::{
+    collections::HashMap,
+    fmt::{Debug, Display},
+    hash::{BuildHasher, Hash},
+};
 
 use crate::ac3::{Arc, Constraint, ConstraintProvider, DomainType, IdentifierType};
 use crate::variable_provider::Variable;
 
-impl DomainType for char {}
-impl DomainType for u8 {}
-impl DomainType for u16 {}
-impl DomainType for u32 {}
-impl DomainType for u64 {}
-impl DomainType for i8 {}
-impl DomainType for i16 {}
-impl DomainType for i32 {}
-impl DomainType for i64 {}
-impl DomainType for usize {}
-
-impl IdentifierType for char {}
-impl IdentifierType for u8 {}
-impl IdentifierType for u16 {}
-impl IdentifierType for u32 {}
-impl IdentifierType for u64 {}
-impl IdentifierType for i8 {}
-impl IdentifierType for i16 {}
-impl IdentifierType for i32 {}
-impl IdentifierType for i64 {}
-impl IdentifierType for usize {}
+impl<T> DomainType for T where T: Copy + Eq + Debug {}
+impl<T> IdentifierType for T where T: Copy + Eq + Hash + Ord + Display + Debug {}
 
 // TODO: A constraint database could probably avoid the hash structure by scanning relationships
 // more efficient... maybe tied directly to arc list?
