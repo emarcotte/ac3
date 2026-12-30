@@ -40,3 +40,22 @@ where
             .is_none_or(|checker: &Constraint<D>| checker(av, bv))
     }
 }
+
+/// Allow for directly implementing a singular constraint as a function.
+impl<D, K, F> ConstraintProvider<D, K> for F
+where
+    D: DomainType,
+    K: IdentifierType,
+    F: Fn(&Variable<D, K>, &D, &Variable<D, K>, &D) -> bool,
+{
+    fn check(&self, a: &Variable<D, K>, a_value: &D, b: &Variable<D, K>, b_value: &D) -> bool {
+        (self)(a, a_value, b, b_value)
+    }
+}
+
+/// Allow us to take a Box'd constraint provider as a provider.
+impl<D, K> ConstraintProvider<D, K> for Box<dyn ConstraintProvider<D, K> + '_> {
+    fn check(&self, a: &Variable<D, K>, a_value: &D, b: &Variable<D, K>, b_value: &D) -> bool {
+        (**self).check(a, a_value, b, b_value)
+    }
+}
