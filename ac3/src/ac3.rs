@@ -120,6 +120,7 @@ pub(crate) struct ArcGraph {
     incoming: Vec<Vec<ArcID>>,
     all_arcs: Vec<Arc>,
     queued_arcs: Vec<bool>,
+    queue: VecDeque<ArcID>,
 }
 
 impl ArcGraph {
@@ -146,18 +147,17 @@ impl ArcGraph {
 
         let queued_arcs = vec![false; seen_arcs.len()];
 
+        let queue = VecDeque::with_capacity(all_arcs.len());
+
         Self {
             incoming,
             all_arcs,
             queued_arcs,
+            queue,
         }
     }
     fn get(&self, id: ArcID) -> Option<Arc> {
         self.all_arcs.get(id.0).copied()
-    }
-
-    fn is_queued(&self, id: ArcID) -> bool {
-        self.queued_arcs.get(id.0).copied().unwrap_or(false)
     }
 
     fn set_queued(&mut self, id: ArcID, queued: bool) -> bool {
@@ -181,20 +181,29 @@ impl ArcGraph {
         D: DomainType,
         K: IdentifierType,
     {
-        self.queued_arcs.fill(false);
+        self.queue.clear();
 
-        let initial_arcs: Vec<ArcID> = match arc_source {
-            None => (0..=self.all_arcs.len()).map(ArcID).collect::<Vec<ArcID>>(),
-            Some(var) => self.incoming_to(var),
-        };
-
-        for arc_id in &initial_arcs {
-            self.set_queued(*arc_id, true);
+        match arc_source {
+            None => {
+                self.queued_arcs.fill(true);
+                self.queue.extend((0..self.all_arcs.len()).map(ArcID));
+            }
+            Some(var) => {
+                self.queued_arcs.fill(false);
+                if let Some(arcs) = self.incoming.get(var.index) {
+                    for &arc_id in arcs {
+                        if let Some(queued) = self.queued_arcs.get_mut(arc_id.0)
+                            && !*queued
+                        {
+                            *queued = true;
+                            self.queue.push_back(arc_id);
+                        }
+                    }
+                }
+            }
         }
 
-        let mut queue = initial_arcs.iter().copied().collect::<VecDeque<_>>();
-
-        while let Some(arc_id) = queue.pop_front() {
+        while let Some(arc_id) = self.queue.pop_front() {
             if let Some(arc) = self.get(arc_id) {
                 self.set_queued(arc_id, false);
 
@@ -204,21 +213,22 @@ impl ArcGraph {
                     {
                         return false;
                     }
-                    if !self.is_queued(arc_id) {
-                        self.set_queued(arc_id, true);
-                        queue.extend(self.incoming[arc.0.index].iter().copied());
+
+                    if let Some(neighbors) = self.incoming.get(arc.0.index) {
+                        for &to_add in neighbors {
+                            if let Some(queued) = self.queued_arcs.get_mut(to_add.0)
+                                && !*queued
+                            {
+                                *queued = true;
+                                self.queue.push_back(to_add);
+                            }
+                        }
                     }
                 }
             }
         }
 
         true
-    }
-
-    pub(crate) fn incoming_to(&self, var: VariableID) -> Vec<ArcID> {
-        self.incoming
-            .get(var.index)
-            .map_or_else(Vec::new, std::clone::Clone::clone)
     }
 }
 
