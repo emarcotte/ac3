@@ -238,242 +238,197 @@ impl ArcGraph {
 #[cfg(test)]
 mod test {
     use super::*;
+    use rstest::rstest;
     use std::collections::HashMap;
 
-    #[test]
-    fn revise() {
-        struct TestCase {
-            name: &'static str,
-            a_domain: Vec<i32>,
-            b_domain: Vec<i32>,
-            rule: Option<fn(&i32, &i32) -> bool>,
-            expected_revised: bool,
-            expected_a: Vec<i32>,
-            expected_b: Vec<i32>,
-            expected_trail_values: Vec<i32>,
+    #[rstest]
+    #[case::shrinks_domain_based_on_constraints(
+        vec![1, 2, 3],
+        vec![2, 3],
+        Some(new_constraint(|a, _| *a < 3)),
+        true,
+        vec![1, 2],
+        vec![2, 3],
+        vec![3],
+    )]
+    #[case::leaves_domain_unmodified_if_all_constraints_valid(
+        vec![1, 2, 3],
+        vec![2, 3],
+        Some(new_constraint(|a, _| *a < 5)),
+        false,
+        vec![1, 2, 3],
+        vec![2, 3],
+        vec![],
+    )]
+    #[case::does_not_change_domain_without_constraints(
+        vec![1, 2, 3],
+        vec![2, 3],
+        None,
+        false,
+        vec![1, 2, 3],
+        vec![2, 3],
+        vec![],
+    )]
+    #[case::can_empty_domain_values(
+        vec![1, 2, 3],
+        vec![2, 3],
+        Some(new_constraint(|_, _| false)),
+        true,
+        vec![],
+        vec![2, 3],
+        vec![1, 2, 3],
+    )]
+    fn revise(
+        #[case] a_domain: Vec<i32>,
+        #[case] b_domain: Vec<i32>,
+        #[case] rule: Option<Constraint<i32>>,
+        #[case] expected_revised: bool,
+        #[case] expected_a: Vec<i32>,
+        #[case] expected_b: Vec<i32>,
+        #[case] expected_trail_values: Vec<i32>,
+    ) {
+        let mut variables = VariableProvider::<i32, char>::default();
+        let a = variables.add_var('a', a_domain).unwrap();
+        let b = variables.add_var('b', b_domain).unwrap();
+
+        let mut constraints = HashMap::new();
+        if let Some(f) = rule {
+            constraints.insert((a, b), f);
         }
 
-        let cases = [
-            TestCase {
-                name: "shrinks domain based on constraints",
-                a_domain: vec![1, 2, 3],
-                b_domain: vec![2, 3],
-                rule: Some(|a, _| *a < 3),
-                expected_revised: true,
-                expected_a: vec![1, 2],
-                expected_b: vec![2, 3],
-                expected_trail_values: vec![3],
-            },
-            TestCase {
-                name: "leaves domain unmodified if all constraints valid",
-                a_domain: vec![1, 2, 3],
-                b_domain: vec![2, 3],
-                rule: Some(|a, _| *a < 5),
-                expected_revised: false,
-                expected_a: vec![1, 2, 3],
-                expected_b: vec![2, 3],
-                expected_trail_values: vec![],
-            },
-            TestCase {
-                name: "does not change domain without constraints",
-                a_domain: vec![1, 2, 3],
-                b_domain: vec![2, 3],
-                rule: None,
-                expected_revised: false,
-                expected_a: vec![1, 2, 3],
-                expected_b: vec![2, 3],
-                expected_trail_values: vec![],
-            },
-            TestCase {
-                name: "can empty domain values",
-                a_domain: vec![1, 2, 3],
-                b_domain: vec![2, 3],
-                rule: Some(|_, _| false),
-                expected_revised: true,
-                expected_a: vec![],
-                expected_b: vec![2, 3],
-                expected_trail_values: vec![1, 2, 3],
-            },
-        ];
+        let mut trail = Trail::new();
+        let revised = super::revise(&mut variables, &constraints, a, b, &mut trail);
 
-        for case in cases {
-            let mut variables = VariableProvider::<i32, char>::default();
-            let a = variables.add_var('a', case.a_domain).unwrap();
-            let b = variables.add_var('b', case.b_domain).unwrap();
+        assert_eq!(revised, expected_revised, "revised flag");
+        assert_eq!(
+            variables.get_var(a).unwrap().possible_values(),
+            expected_a.as_slice(),
+            "a domain",
+        );
+        assert_eq!(
+            variables.get_var(b).unwrap().possible_values(),
+            expected_b.as_slice(),
+            "b domain",
+        );
+        let pruned: Vec<i32> = trail.into_iter().map(|(_, val)| val).collect();
+        assert_eq!(pruned, expected_trail_values);
+    }
 
-            let mut constraints = HashMap::new();
-            if let Some(f) = case.rule {
-                constraints.insert((a, b), new_constraint(f));
-            }
-
-            let mut trail = Trail::new();
-            let revised = super::revise(&mut variables, &constraints, a, b, &mut trail);
-
-            assert_eq!(
-                revised, case.expected_revised,
-                "revised flag: {}",
-                case.name
-            );
-            assert_eq!(
-                variables.get_var(a).unwrap().possible_values(),
-                case.expected_a.as_slice(),
-                "a domain: {}",
-                case.name
-            );
-            assert_eq!(
-                variables.get_var(b).unwrap().possible_values(),
-                case.expected_b.as_slice(),
-                "b domain: {}",
-                case.name
-            );
-            let pruned: Vec<i32> = trail.into_iter().map(|(_, val)| val).collect();
-            assert_eq!(pruned, case.expected_trail_values, "trail: {}", case.name);
+    struct NotEqual;
+    impl ConstraintProvider<i32, char> for NotEqual {
+        fn check(
+            &self,
+            _a: &Variable<i32, char>,
+            a_value: &i32,
+            _b: &Variable<i32, char>,
+            b_value: &i32,
+        ) -> bool {
+            a_value != b_value
         }
     }
 
-    #[test]
-    #[allow(
-        clippy::too_many_lines,
-        reason = "TODO: Switch to rstest to describe the table"
+    #[rstest]
+    #[case::custom_struct_via_box_constraint_provider(
+        vec![('a', vec![1]), ('b', vec![1, 2])],
+        vec![('a', 'b'), ('b', 'a')],
+        Box::new(NotEqual),
+        vec![('a', vec![1]), ('b', vec![2])],
     )]
-    fn ac3() {
-        use crate::variable_provider::Variable;
-
-        struct NotEqual;
-        impl ConstraintProvider<i32, char> for NotEqual {
-            fn check(
-                &self,
-                _a: &Variable<i32, char>,
-                a_value: &i32,
-                _b: &Variable<i32, char>,
-                b_value: &i32,
-            ) -> bool {
-                a_value != b_value
-            }
+    #[case::closure_via_constraint_helper(
+        vec![('a', vec![1, 2, 3]), ('b', vec![2, 3])],
+        vec![('a', 'b'), ('b', 'a')],
+        Box::new(constraint(|_, av, _, bv| av < bv)),
+        vec![('a', vec![1, 2]), ('b', vec![])],
+    )]
+    #[case::hash_map_of_directional_constraints(
+        vec![('a', vec![1, 2, 3]), ('b', vec![1, 2, 3])],
+        vec![('a', 'b'), ('b', 'a')],
+        Box::new(HashMap::from([
+                ((VariableID{index: 0}, VariableID{index: 1}), new_constraint(|av, bv| av == bv && *av < 2)),
+                ((VariableID{index: 1}, VariableID{index: 0}), new_constraint(|bv, av| bv == av && *bv < 2)),
+        ])),
+        vec![('a', vec![1]), ('b', vec![1])],
+    )]
+    #[case::empty_hash_map_leaves_domains_unchanged(
+        vec![('a', vec![1, 2, 3]), ('b', vec![2, 3])],
+        vec![('a', 'b'), ('b', 'a')],
+        Box::new(HashMap::new()),
+        vec![('a', vec![1, 2, 3]), ('b', vec![2, 3])],
+    )]
+    #[case::unsatisfiable_constraint_wipes_out_domain(
+        vec![('a', vec![1, 2, 3]), ('b', vec![2, 3])],
+        vec![('a', 'b'), ('b', 'a')],
+        Box::new(constraint(|_, _, _, _| false)),
+        vec![('a', vec![]), ('b', vec![2, 3])],
+    )]
+    #[case::three_variable_transitive_cascade_re_queues_incoming_arcs(
+        vec![('a', vec![1, 2, 3]), ('b', vec![1, 2, 3]), ('c', vec![3])],
+        vec![('a', 'b'), ('b', 'a'), ('b', 'c'), ('c', 'b')],
+        Box::new(constraint(|_, av, _, bv| av == bv)),
+        vec![('a', vec![3]), ('b', vec![3]), ('c', vec![3])],
+    )]
+    #[case::deduplicate_input_arcs(
+        vec![('a', vec![1]), ('b', vec![1, 2])],
+        vec![('a', 'b'), ('b', 'a'), ('b', 'a'), ('b', 'a')],
+        Box::new(NotEqual),
+        vec![('a', vec![1]), ('b', vec![2])],
+    )]
+    #[case::diamond_graph_propagates_across_overlapping_paths(
+        vec![
+            ('a', vec![1, 2, 3]),
+            ('b', vec![1, 2, 3]),
+            ('c', vec![1, 2, 3]),
+            ('d', vec![2]),
+        ],
+        vec![
+            ('a', 'b'),
+            ('b', 'a'),
+            ('a', 'c'),
+            ('c', 'a'),
+            ('b', 'd'),
+            ('d', 'b'),
+            ('c', 'd'),
+            ('d', 'c'),
+        ],
+        Box::new(constraint(|_, av, _, bv| av == bv)),
+        vec![
+            ('a', vec![2]),
+            ('b', vec![2]),
+            ('c', vec![2]),
+            ('d', vec![2]),
+        ],
+    )]
+    fn ac3(
+        #[case] vars: Vec<(char, Vec<i32>)>,
+        #[case] arcs: Vec<(char, char)>,
+        #[case] provider: Box<dyn ConstraintProvider<i32, char>>,
+        #[case] expected: Vec<(char, Vec<i32>)>,
+    ) {
+        let mut variables = VariableProvider::default();
+        for (name, domain) in vars {
+            variables.add_var(name, domain).unwrap();
         }
 
-        struct TestCase {
-            name: &'static str,
-            vars: Vec<(char, Vec<i32>)>,
-            arcs: Vec<(char, char)>,
-            provider: Box<dyn ConstraintProvider<i32, char>>,
-            expected: Vec<(char, Vec<i32>)>,
-        }
+        let arcs: Vec<Arc> = arcs
+            .into_iter()
+            .map(|(from, to)| {
+                (
+                    variables.find_id(from).unwrap(),
+                    variables.find_id(to).unwrap(),
+                )
+            })
+            .collect();
 
-        let id = |idx: usize| VariableID { index: idx };
-        let (a, b) = (id(0), id(1));
+        let mut trail = Trail::new();
+        super::ac3(&mut variables, &arcs, &provider, &mut trail);
 
-        let cases: [TestCase; 8] = [
-            TestCase {
-                name: "custom struct via Box<dyn ConstraintProvider>",
-                vars: vec![('a', vec![1]), ('b', vec![1, 2])],
-                arcs: vec![('a', 'b'), ('b', 'a')],
-                provider: Box::new(NotEqual),
-                expected: vec![('a', vec![1]), ('b', vec![2])],
-            },
-            TestCase {
-                name: "closure via constraint() helper",
-                vars: vec![('a', vec![1, 2, 3]), ('b', vec![2, 3])],
-                arcs: vec![('a', 'b'), ('b', 'a')],
-                provider: Box::new(constraint(|_, av, _, bv| av < bv)),
-                expected: vec![('a', vec![1, 2]), ('b', vec![])],
-            },
-            TestCase {
-                name: "HashMap of directional constraints",
-                vars: vec![('a', vec![1, 2, 3]), ('b', vec![1, 2, 3])],
-                arcs: vec![('a', 'b'), ('b', 'a')],
-                provider: Box::new(HashMap::from([
-                    ((a, b), new_constraint(|av, bv| av == bv && *av < 2)),
-                    ((b, a), new_constraint(|bv, av| bv == av && *bv < 2)),
-                ])),
-                expected: vec![('a', vec![1]), ('b', vec![1])],
-            },
-            TestCase {
-                name: "empty HashMap leaves domains unchanged",
-                vars: vec![('a', vec![1, 2, 3]), ('b', vec![2, 3])],
-                arcs: vec![('a', 'b'), ('b', 'a')],
-                provider: Box::new(HashMap::new()),
-                expected: vec![('a', vec![1, 2, 3]), ('b', vec![2, 3])],
-            },
-            TestCase {
-                name: "unsatisfiable constraint wipes out domain",
-                vars: vec![('a', vec![1, 2, 3]), ('b', vec![2, 3])],
-                arcs: vec![('a', 'b'), ('b', 'a')],
-                provider: Box::new(constraint(|_, _, _, _| false)),
-                expected: vec![('a', vec![]), ('b', vec![2, 3])],
-            },
-            TestCase {
-                name: "3-variable transitive cascade re-queues incoming arcs",
-                vars: vec![('a', vec![1, 2, 3]), ('b', vec![1, 2, 3]), ('c', vec![3])],
-                arcs: vec![('a', 'b'), ('b', 'a'), ('b', 'c'), ('c', 'b')],
-                provider: Box::new(constraint(|_, av, _, bv| av == bv)),
-                expected: vec![('a', vec![3]), ('b', vec![3]), ('c', vec![3])],
-            },
-            TestCase {
-                name: "duplicate arcs in input are deduplicated",
-                vars: vec![('a', vec![1]), ('b', vec![1, 2])],
-                arcs: vec![('a', 'b'), ('b', 'a'), ('b', 'a'), ('b', 'a')],
-                provider: Box::new(NotEqual),
-                expected: vec![('a', vec![1]), ('b', vec![2])],
-            },
-            TestCase {
-                name: "diamond graph propagates across overlapping paths",
-                vars: vec![
-                    ('a', vec![1, 2, 3]),
-                    ('b', vec![1, 2, 3]),
-                    ('c', vec![1, 2, 3]),
-                    ('d', vec![2]),
-                ],
-                arcs: vec![
-                    ('a', 'b'),
-                    ('b', 'a'),
-                    ('a', 'c'),
-                    ('c', 'a'),
-                    ('b', 'd'),
-                    ('d', 'b'),
-                    ('c', 'd'),
-                    ('d', 'c'),
-                ],
-                provider: Box::new(constraint(|_, av, _, bv| av == bv)),
-                expected: vec![
-                    ('a', vec![2]),
-                    ('b', vec![2]),
-                    ('c', vec![2]),
-                    ('d', vec![2]),
-                ],
-            },
-        ];
-
-        for case in cases {
-            let mut variables = VariableProvider::default();
-            for (name, domain) in case.vars {
-                variables.add_var(name, domain).unwrap();
-            }
-
-            let arcs: Vec<Arc> = case
-                .arcs
-                .into_iter()
-                .map(|(from, to)| {
-                    (
-                        variables.find_id(from).unwrap(),
-                        variables.find_id(to).unwrap(),
-                    )
-                })
-                .collect();
-
-            let mut trail = Trail::new();
-            super::ac3(&mut variables, &arcs, &case.provider, &mut trail);
-
-            for (name, expected_domain) in case.expected {
-                let var = variables.find_var(name).unwrap();
-                assert_eq!(
-                    var.possible_values(),
-                    expected_domain.as_slice(),
-                    "failed var '{}' in case: {}",
-                    name,
-                    case.name
-                );
-            }
+        for (name, expected_domain) in expected {
+            let var = variables.find_var(name).unwrap();
+            assert_eq!(
+                var.possible_values(),
+                expected_domain.as_slice(),
+                "failed var '{name}'",
+            );
         }
     }
 }
