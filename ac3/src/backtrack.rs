@@ -91,7 +91,7 @@ where
             }
         }
         // Third, search for the most constrained unsolved variable and try to choose a value for it.
-        else if let Some(v) = variables.next_reducable_variable() {
+        else if let Some(v) = variables.next_reducable_variable(rng) {
             if let Some(reducable) = variables.get_var_mut(v)
                 && let Some(selected) = reducable.choose(rng)
             {
