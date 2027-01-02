@@ -1,4 +1,4 @@
-use rand::Rng;
+use rand::{Rng, RngExt};
 
 use crate::ac3::{DomainType, IdentifierType};
 use rand::seq::IndexedRandom;
@@ -159,15 +159,32 @@ where
             .map(|id| id.index)
     }
 
-    pub(crate) fn next_reducable_variable(&mut self) -> Option<VariableID> {
-        self.identifiers
-            .iter()
-            .filter_map(|v| {
-                let len = v.possible_values().len();
-                if len > 1 { Some((len, v)) } else { None }
-            })
-            .min_by(|(a_len, a), (b_len, b)| a_len.cmp(b_len).then(a.identifier.cmp(&b.identifier)))
-            .map(|(_, min)| min.index)
+    pub fn next_reducable_variable<R: Rng + ?Sized>(&self, rng: &mut R) -> Option<VariableID> {
+        let mut best_var = None;
+        let mut min_len = usize::MAX;
+        let mut tied_count = 0usize;
+
+        for var in &self.identifiers {
+            let len = var.possible_values().len();
+            if len <= 1 {
+                // NOTE: We should be really preventing len 0 upstream, its not valid to be
+                // reducing if we have no solution. Skipping len 1 is totally valid though.
+                continue;
+            }
+
+            if len < min_len {
+                min_len = len;
+                tied_count = 1;
+                best_var = Some(var.index);
+            } else if len == min_len {
+                tied_count += 1;
+                if rng.random_range(0..tied_count) == 0 {
+                    best_var = Some(var.index);
+                }
+            }
+        }
+
+        best_var
     }
 
     // TODO: No longer needed since i can bail early on a single var... but maybe useful API?
@@ -206,6 +223,23 @@ where
 #[cfg(test)]
 mod test {
     use crate::variable_provider::{VariableID, VariableProvider};
+    use rand::rngs::SmallRng;
+    use rand_seeder::Seeder;
+    use rstest::rstest;
+
+    /// Deterministic RNG seeded from a string (same pattern as `backtrack::test`).
+    fn simple_rng(seed_str: &str) -> SmallRng {
+        Seeder::from(seed_str).into_rng()
+    }
+
+    /// Build a [`VariableProvider`] from a list of `(identifier, domain)` pairs.
+    fn make_provider(vars: &[(i32, Vec<i32>)]) -> VariableProvider<i32, i32> {
+        let mut vp = VariableProvider::default();
+        for (id, domain) in vars {
+            vp.add_var(*id, domain.clone()).unwrap();
+        }
+        vp
+    }
 
     #[test]
     fn get_pair_mut() {
@@ -253,5 +287,69 @@ mod test {
 
             assert_eq!(case.expected, got, "{}", case.name);
         }
+    }
+
+    #[rstest]
+    // No vars = no selection
+    #[case::empty_provider(vec![], None, "deterministic")]
+    // already reduced, nothing to do.
+    #[case::all_vars_have_one_value(vec![
+        (0, vec![1]),
+        (1, vec![2]),
+        (2, vec![3]),
+    ], None, "deterministic")]
+    // we've no valid solution any more, so nothing to pick from.
+    #[case::all_vars_have_zero_values(vec![
+        (0, vec![]),
+        (1, vec![]),
+    ], None, "deterministic")]
+    #[case::single_reducable_var(vec![
+        (0, vec![1, 2, 3]),
+    ], Some(0), "deterministic")]
+    #[case::picks_strictly_smallest_domain(vec![
+        (0, vec![1, 2, 3]),
+        (1, vec![1, 2]),
+        (2, vec![1, 2, 3, 4]),
+    ], Some(1), "deterministic")]
+    // NOTE: Skipping 0 is not something we really do in the wild, should be rejecting
+    // upstream.
+    #[case::skips_zero_and_one_value_vars_among_reducable(vec![
+        (0, vec![]),
+        (1, vec![1]),
+        (2, vec![1, 2, 3]),
+        (3, vec![]),
+        (4, vec![1, 2]),
+    ], Some(4), "deterministic")]
+    #[case::non_reducible_first_then_reducible(vec![
+        (0, vec![1]),
+        (1, vec![1, 2]),
+        (2, vec![1, 2, 3]),
+    ], Some(1), "deterministic")]
+    #[case::strictly_smallest_wins(vec![
+        (0, vec![1, 2, 3, 4, 5]),
+        (1, vec![1, 2, 3, 4]),
+        (2, vec![1]),
+        (3, vec![1, 2]),
+        (4, vec![1, 2, 3]),
+    ], Some(3), "deterministic")]
+    // hopefully seeding is system independent, since tie breaks are rng.
+    #[case::two_way_tie_seed_a(vec![
+        (0, vec![1, 2]),
+        (1, vec![3, 4]),
+    ], Some(0), "a")]
+    #[case::two_way_tie_seed_b(vec![
+        (0, vec![1, 2]),
+        (1, vec![3, 4]),
+    ], Some(1), "b")]
+    fn next_reducible_variable(
+        #[case] vars: Vec<(i32, Vec<i32>)>,
+        #[case] expected_index: Option<usize>,
+        #[case] seed: &str,
+    ) {
+        let vp = make_provider(&vars);
+        let mut rng = simple_rng(seed);
+        let got = vp.next_reducable_variable(&mut rng);
+        let got_index = got.map(|id| id.index);
+        assert_eq!(expected_index, got_index);
     }
 }

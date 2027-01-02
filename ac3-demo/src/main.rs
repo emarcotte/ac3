@@ -7,9 +7,10 @@ use ac3::{
 };
 use rand::prelude::SmallRng;
 use rand_seeder::Seeder;
+use strum::{EnumCount, EnumIter, IntoEnumIterator};
 
 /// Direction tracks relationships between tiles.
-#[derive(Debug, Eq, PartialEq, Copy, Clone)]
+#[derive(Debug, Eq, PartialEq, Copy, Clone, EnumIter)]
 pub enum Direction {
     Down,
     Left,
@@ -72,16 +73,24 @@ impl Coordinate {
     }
 }
 
-#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+/// Wang tiles documented as Left -> Right, Top -> Bottom (e.g. OutsideHWallInside is outside on
+/// top, inside on bottom). Diagonals documented from top left or bottom left.
+#[derive(Hash, Copy, Clone, Eq, PartialEq, Debug, EnumIter, EnumCount)]
 pub(crate) enum Tile {
-    Inside,
     Outside,
-    VWall,
-    HWall,
-    BLCorner,
-    BRCorner,
-    TLCorner,
-    TRCorner,
+    Inside,
+    OutsideVWallInside,
+    InsideVWallOutside,
+    OutsideHWallInside,
+    InsideHWallOutside,
+    OutsideBLCornerInside,
+    InsideBLCornerOutside,
+    OutsideBRCornerInside,
+    InsideBRCornerOutside,
+    OutsideTLCornerInside,
+    InsideTLCornerOutside,
+    OutsideTRCornerInside,
+    InsideTRCornerOutside,
 }
 
 impl Display for Tile {
@@ -102,31 +111,12 @@ impl Tile {
         match self {
             Tile::Inside => '▓',
             Tile::Outside => '░',
-            Tile::HWall => '─',
-            Tile::VWall => '│',
-            Tile::BLCorner => '└',
-            Tile::BRCorner => '┘',
-            Tile::TLCorner => '┌',
-            Tile::TRCorner => '┐',
-        }
-    }
-
-    // TODO: This sucks.
-    fn len() -> usize {
-        8
-    }
-
-    fn idx(self) -> usize {
-        // TODO: Must be kept in sync with [`TileSet::new`].
-        match self {
-            Tile::Outside => 0,
-            Tile::TLCorner => 1,
-            Tile::HWall => 2,
-            Tile::TRCorner => 3,
-            Tile::VWall => 4,
-            Tile::Inside => 5,
-            Tile::BLCorner => 6,
-            Tile::BRCorner => 7,
+            Tile::InsideHWallOutside | Tile::OutsideHWallInside => '─',
+            Tile::OutsideVWallInside | Tile::InsideVWallOutside => '│',
+            Tile::OutsideTLCornerInside | Tile::InsideTLCornerOutside => '┘',
+            Tile::OutsideTRCornerInside | Tile::InsideTRCornerOutside => '└',
+            Tile::OutsideBLCornerInside | Tile::InsideBLCornerOutside => '┐',
+            Tile::OutsideBRCornerInside | Tile::InsideBRCornerOutside => '┌',
         }
     }
 }
@@ -170,7 +160,9 @@ fn build_arcs(
 }
 
 fn new_relation() -> [Vec<bool>; 4] {
-    let tile_count = Tile::len();
+    let tile_count = Tile::COUNT;
+    // TODO: Replace this whole relations structure with a fn on Tile that checks up/left
+    // relations, rather than storing everything.
     let relations = vec![false; tile_count];
     [
         relations.clone(),
@@ -186,6 +178,12 @@ impl Default for TileSet {
     }
 }
 
+struct MirrorRelation {
+    from: Tile,
+    up: Vec<Tile>,
+    left: Vec<Tile>,
+}
+
 impl TileSet {
     #[must_use]
     pub fn new() -> Self {
@@ -196,16 +194,7 @@ impl TileSet {
         // └─┘
         //   0    1    2    3    4    5    6    7    8    9
         // ['░', '┌', '─', '┐', '│', '▓', '└', '┘', '─', '│'];
-        let tiles = vec![
-            Tile::Outside,
-            Tile::TLCorner,
-            Tile::HWall,
-            Tile::TRCorner,
-            Tile::VWall,
-            Tile::Inside,
-            Tile::BLCorner,
-            Tile::BRCorner,
-        ];
+        let tiles = Tile::iter().collect::<Vec<Tile>>();
 
         // up down left right (where "up" means "this tile is below the provided one")
         let relations = tiles.iter().map(|_| new_relation()).collect();
@@ -221,74 +210,138 @@ impl TileSet {
         let reverse = dir.reverse();
 
         for to_tile in to {
-            self.relations[from.idx()][get_relation_index(dir)][to_tile.idx()] = true;
-            self.relations[to_tile.idx()][get_relation_index(reverse)][from.idx()] = true;
+            self.relations[from as usize][get_relation_index(dir)][*to_tile as usize] = true;
+            self.relations[*to_tile as usize][get_relation_index(reverse)][from as usize] = true;
+        }
+        self
+    }
+
+    /// Document up & left relations in one call, mirroring them to generate bi-directional relationships
+    fn add_mirror_relation(&mut self, from: Tile, up: &[Tile], left: &[Tile]) -> &mut Self {
+        self.add_relation(Direction::Up, from, up)
+            .add_relation(Direction::Left, from, left)
+    }
+
+    fn add_mirror_relations(&mut self, tile_relations: &[MirrorRelation]) -> &mut Self {
+        for m in tile_relations {
+            self.add_mirror_relation(m.from, &m.up, &m.left);
         }
         self
     }
 
     /// Set the tileset with basically a bunch of box drawing relationships.
     fn add_relations(&mut self) {
-        self.add_relation(
-            Direction::Left,
-            Tile::BLCorner,
-            &[Tile::Outside, Tile::Inside],
-        )
-        .add_relation(
-            Direction::Left,
-            Tile::BRCorner,
-            &[Tile::HWall, Tile::TLCorner],
-        )
-        .add_relation(
-            Direction::Left,
-            Tile::HWall,
-            &[Tile::HWall, Tile::BLCorner, Tile::TLCorner, Tile::HWall],
-        )
-        .add_relation(
-            Direction::Left,
-            Tile::Inside,
-            &[Tile::Inside, Tile::VWall, Tile::TRCorner, Tile::BRCorner],
-        )
-        .add_relation(
-            Direction::Left,
-            Tile::Outside,
-            &[Tile::Outside, Tile::TRCorner, Tile::VWall, Tile::BRCorner],
-        )
-        .add_relation(
-            Direction::Left,
-            Tile::TLCorner,
-            &[Tile::Outside, Tile::Inside],
-        )
-        .add_relation(Direction::Left, Tile::TRCorner, &[Tile::HWall])
-        .add_relation(Direction::Left, Tile::VWall, &[Tile::Inside, Tile::Outside])
-        .add_relation(
-            Direction::Up,
-            Tile::BLCorner,
-            &[Tile::VWall, Tile::TRCorner],
-        )
-        .add_relation(Direction::Up, Tile::BRCorner, &[Tile::VWall])
-        .add_relation(Direction::Up, Tile::HWall, &[Tile::Inside, Tile::Outside])
-        .add_relation(Direction::Up, Tile::Inside, &[Tile::Inside, Tile::HWall])
-        .add_relation(
-            Direction::Up,
-            Tile::Outside,
-            &[Tile::Outside, Tile::HWall, Tile::BLCorner, Tile::BRCorner],
-        )
-        .add_relation(
-            Direction::Up,
-            Tile::TLCorner,
-            &[Tile::Outside, Tile::Inside],
-        )
-        .add_relation(
-            Direction::Up,
-            Tile::TRCorner,
-            &[Tile::Outside, Tile::Inside],
-        )
-        .add_relation(
-            Direction::Up,
-            Tile::VWall,
-            &[Tile::TLCorner, Tile::VWall, Tile::TRCorner],
-        );
+        self.add_mirror_relations(&[
+            // Pure solid tiles
+            MirrorRelation {
+                from: Tile::Outside,
+                up: vec![
+                    Tile::Outside,
+                    Tile::InsideHWallOutside,
+                    Tile::OutsideTLCornerInside,
+                    Tile::OutsideTRCornerInside,
+                ],
+                left: vec![
+                    Tile::Outside,
+                    Tile::InsideVWallOutside,
+                    Tile::OutsideTLCornerInside,
+                    Tile::OutsideBLCornerInside,
+                ],
+            },
+            MirrorRelation {
+                from: Tile::Inside,
+                up: vec![
+                    Tile::Inside,
+                    Tile::OutsideHWallInside,
+                    Tile::InsideTLCornerOutside,
+                    Tile::InsideTRCornerOutside,
+                ],
+                left: vec![
+                    Tile::Inside,
+                    Tile::OutsideVWallInside,
+                    Tile::InsideTLCornerOutside,
+                    Tile::InsideBLCornerOutside,
+                ],
+            },
+            // Straight walls (keep all 3 neighbors on mixed edges)
+            MirrorRelation {
+                from: Tile::OutsideVWallInside,
+                up: vec![
+                    Tile::OutsideVWallInside,
+                    Tile::OutsideBRCornerInside,
+                    Tile::InsideBLCornerOutside,
+                ],
+                left: vec![Tile::Outside],
+            },
+            MirrorRelation {
+                from: Tile::InsideVWallOutside,
+                up: vec![
+                    Tile::InsideVWallOutside,
+                    Tile::InsideBRCornerOutside,
+                    Tile::OutsideBLCornerInside,
+                ],
+                left: vec![Tile::Inside],
+            },
+            MirrorRelation {
+                from: Tile::OutsideHWallInside,
+                up: vec![Tile::Outside],
+                left: vec![
+                    Tile::OutsideHWallInside,
+                    Tile::OutsideBRCornerInside,
+                    Tile::InsideTRCornerOutside,
+                ],
+            },
+            MirrorRelation {
+                from: Tile::InsideHWallOutside,
+                up: vec![Tile::Inside],
+                left: vec![
+                    Tile::InsideHWallOutside,
+                    Tile::InsideBRCornerOutside,
+                    Tile::OutsideTRCornerInside,
+                ],
+            },
+            // Corners (only connect to straight walls on mixed edges — no corner-to-corner)
+            MirrorRelation {
+                from: Tile::OutsideBLCornerInside,
+                up: vec![Tile::Outside],
+                left: vec![Tile::OutsideHWallInside],
+            },
+            MirrorRelation {
+                from: Tile::InsideBLCornerOutside,
+                up: vec![Tile::Inside],
+                left: vec![Tile::InsideHWallOutside],
+            },
+            MirrorRelation {
+                from: Tile::OutsideBRCornerInside,
+                up: vec![Tile::Outside],
+                left: vec![Tile::Outside],
+            },
+            MirrorRelation {
+                from: Tile::InsideBRCornerOutside,
+                up: vec![Tile::Inside],
+                left: vec![Tile::Inside],
+            },
+            MirrorRelation {
+                from: Tile::OutsideTLCornerInside,
+                up: vec![Tile::InsideVWallOutside],
+                left: vec![Tile::InsideHWallOutside],
+            },
+            MirrorRelation {
+                from: Tile::InsideTLCornerOutside,
+                up: vec![Tile::OutsideVWallInside],
+                left: vec![Tile::OutsideHWallInside],
+            },
+            MirrorRelation {
+                from: Tile::OutsideTRCornerInside,
+                up: vec![Tile::OutsideVWallInside],
+                left: vec![Tile::Outside],
+            },
+            MirrorRelation {
+                from: Tile::InsideTRCornerOutside,
+                up: vec![Tile::InsideVWallOutside],
+                left: vec![Tile::Inside],
+            },
+        ]);
     }
 }
 
@@ -312,7 +365,7 @@ impl ConstraintProvider<Tile, Coordinate> for TileSet {
     ) -> bool {
         if let Some(dir) = a.identifier.is_adjacent(&b.identifier) {
             // TODO: Should consider making this safer.
-            self.relations[av.idx()][get_relation_index(dir)][bv.idx()]
+            self.relations[*av as usize][get_relation_index(dir)][*bv as usize]
         } else {
             false
         }
@@ -337,13 +390,16 @@ fn insert(
 }
 
 fn main() {
+    let args = std::env::args().collect::<Vec<String>>();
+    let seed = args.get(1).map(String::as_str).unwrap_or("hello world o");
+    println!("Seed with: {seed}");
     // TODO: The hashmap next domain value is not stable/doesn't use RNG.
-    let mut rng = simple_rng("hello world o");
+    let mut rng = simple_rng(seed);
 
     let tiles = TileSet::new();
     let starting_domain = tiles.tiles.clone();
     let x_lim = 80;
-    let y_lim = 20;
+    let y_lim = 40;
 
     let mut variables = VariableProvider::default();
     for x in 0..x_lim {
@@ -636,6 +692,7 @@ fn simple_rng(seed_str: &str) -> SmallRng {
 #[cfg(test)]
 mod test {
     use std::cmp::Ordering;
+    use strum::IntoEnumIterator;
 
     use ac3::{ac3::ConstraintProvider, variable_provider::VariableProvider};
 
@@ -689,10 +746,16 @@ mod test {
         let t = TileSet::default();
         let mut vars = VariableProvider::<Tile, Coordinate>::default();
         let a = vars
-            .add_var(Coordinate::new(0, 0), vec![Tile::VWall, Tile::Outside])
+            .add_var(
+                Coordinate::new(0, 0),
+                vec![Tile::InsideVWallOutside, Tile::Outside],
+            )
             .unwrap();
         let b = vars
-            .add_var(Coordinate::new(1, 0), vec![Tile::VWall, Tile::Outside])
+            .add_var(
+                Coordinate::new(1, 0),
+                vec![Tile::InsideVWallOutside, Tile::Outside],
+            )
             .unwrap();
         assert!(t.check(
             vars.get_var(a).unwrap(),
@@ -744,16 +807,7 @@ mod test {
 
     #[test]
     fn ch_tile() {
-        for t in &[
-            Tile::Outside,
-            Tile::TLCorner,
-            Tile::HWall,
-            Tile::TRCorner,
-            Tile::VWall,
-            Tile::Inside,
-            Tile::BLCorner,
-            Tile::BRCorner,
-        ] {
+        for t in Tile::iter() {
             // TODO: Bad test.
             t.ch();
         }
